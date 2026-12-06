@@ -101,7 +101,7 @@
       <rect x="6" y="11" width="12" height="2" fill="currentColor" rx="1" />
     </svg>
   `;
-  let prefsCache = { hiddenByDefault: false };
+  let prefsCache = { hiddenByDefault: false, position: "right" };
   const titleCacheByElement = new WeakMap();
   const regexCache = new Map();
 
@@ -356,6 +356,15 @@
     let hasChange = false;
     let hasRemoval = false;
     for (const m of records) {
+      const target = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+      const prompt = target?.closest("[data-cgx-id]");
+      const entry = prompt && indexById.get(prompt.getAttribute("data-cgx-id"));
+      if (entry?.el === prompt && /^\[(?:Media|Empty)\]$/.test(entry.title)) {
+        titleCacheByElement.delete(prompt);
+        prompt.removeAttribute(`data-${EXT_NS}-title`);
+        forceFullScan = true;
+        hasChange = true;
+      }
       if (m.type !== "childList") continue;
       if (!hasChange && m.addedNodes) {
         for (const node of m.addedNodes) {
@@ -371,7 +380,6 @@
           }
         }
       }
-      if (hasChange && hasRemoval) break;
     }
     return { hasChange, hasRemoval };
   }
@@ -386,11 +394,11 @@
 
   function getCachedTitle(el) {
     const memoTitle = titleCacheByElement.get(el);
-    if (memoTitle != null) return memoTitle;
+    if (memoTitle != null && memoTitle !== "[Media]") return memoTitle;
 
     const cached = el.getAttribute?.(`data-${EXT_NS}-title`);
     const cachedVersion = el.getAttribute?.(`data-${EXT_NS}-title-ver`);
-    if (cached && cachedVersion === TITLE_CACHE_VERSION) {
+    if (cached && cached !== "[Media]" && cachedVersion === TITLE_CACHE_VERSION) {
       titleCacheByElement.set(el, cached);
       return cached;
     }
@@ -443,12 +451,20 @@
 
     sb = document.createElement("div");
     sb.id = SIDEBAR_ID;
+    sb.dataset.position = prefsCache.position;
     sb.classList.add("cgx-hidden");
+    sb.inert = true;
     sb.setAttribute("aria-hidden", "true");
 
     sb.innerHTML = `
       <div id="cgx-header">
-        <strong id="cgx-brand">ChatJump</strong>
+        <div id="cgx-brand-row">
+          <strong id="cgx-brand">ChatJump</strong>
+          <select id="cgx-position" class="cgx-btn" aria-label="ChatJump position">
+            <option value="left">Top left</option>
+            <option value="right">Top right</option>
+          </select>
+        </div>
         <div id="cgx-title-row">
           <label id="cgx-hidden-default-row" for="cgx-hidden-default">
             <span>Hidden by Default</span>
@@ -471,7 +487,17 @@
     `;
 
     document.documentElement.appendChild(sb);
+    updateSidebarInset();
     ensureShowPill();
+    const position = sb.querySelector("#cgx-position");
+    position.value = prefsCache.position;
+    position.addEventListener("change", () => {
+      prefsCache.position = position.value;
+      sb.dataset.position = prefsCache.position;
+      const pill = document.getElementById("cgx-show-pill");
+      if (pill) pill.dataset.position = prefsCache.position;
+      void savePrefs();
+    });
 
     // Hide button
     sb.querySelector("#cgx-hide").addEventListener("click", () => hideSidebar());
@@ -505,8 +531,10 @@
     let pill = document.getElementById("cgx-show-pill");
     if (pill) return pill;
 
-    pill = document.createElement("div");
+    pill = document.createElement("button");
+    pill.type = "button";
     pill.id = "cgx-show-pill";
+    pill.dataset.position = prefsCache.position;
     pill.setAttribute("aria-label", "Show sidebar (Alt+N)");
     pill.setAttribute("title", "Show sidebar (Alt+N)");
     pill.innerHTML = BOOKMARK_SVG;
@@ -523,16 +551,23 @@
 
   function showSidebar() {
     const sb = ensureSidebar();
+    const pill = document.getElementById("cgx-show-pill");
+    const restoreFocus = pill && document.activeElement === pill;
     sb.classList.remove("cgx-hidden");
+    sb.inert = false;
     sb.setAttribute("aria-hidden", "false");
-    document.getElementById("cgx-show-pill")?.remove();
+    pill?.remove();
+    if (restoreFocus) sb.querySelector("#cgx-search")?.focus();
   }
 
   function hideSidebar() {
     const sb = ensureSidebar();
+    const restoreFocus = sb.contains(document.activeElement);
     sb.classList.add("cgx-hidden");
+    sb.inert = true;
     sb.setAttribute("aria-hidden", "true");
-    ensureShowPill();
+    const pill = ensureShowPill();
+    if (restoreFocus) pill?.focus();
   }
 
   function applySidebarDefaultVisibility() {
@@ -546,7 +581,8 @@
     const hasHiddenByDefault = Object.prototype.hasOwnProperty.call(prefs, "hiddenByDefault");
     const hiddenByDefault = hasHiddenByDefault ? !!prefs.hiddenByDefault : false;
     return {
-      hiddenByDefault
+      hiddenByDefault,
+      position: prefs.position === "left" ? "left" : "right"
     };
   }
 
@@ -600,7 +636,6 @@
     lastUserSignature = "";
     forceFullScan = true;
     apiOrder = null;
-    apiLoadedForPath = "";
     regexCache.clear();
     CGXDom.resetStrategy();
   }
@@ -687,11 +722,10 @@
   }
 
   // Which slice of the conversation is mounted, expressed in API positions.
-  function mountedApiRange() {
+  function mountedApiRange(scroller = findScroller(), visibleOnly = true) {
     if (!apiOrder) return null;
     let min = Infinity;
     let max = -Infinity;
-    const scroller = findScroller();
     const viewport = scroller === document.scrollingElement
       ? { top: 0, bottom: window.innerHeight }
       : scroller.getBoundingClientRect();
@@ -699,13 +733,40 @@
       const rect = el.getBoundingClientRect();
       const top = viewport.bottom > viewport.top ? viewport.top : 0;
       const bottom = viewport.bottom > viewport.top ? viewport.bottom : scroller.clientHeight;
-      if (rect.bottom <= top || rect.top >= bottom) continue;
+      if (visibleOnly && (rect.bottom <= top || rect.top >= bottom)) continue;
       const pos = apiOrder.get(CGXDom.stableKey(el) || el.getAttribute("data-turn-key"));
       if (pos == null) continue;
       if (pos < min) min = pos;
       if (pos > max) max = pos;
     }
     return min === Infinity ? null : { min, max };
+  }
+
+  // The top of a long transcript can be the start of a partial history.
+  // ChatGPT prepends older pages and adjusts scrollTop to preserve the view.
+  async function loadEarlierTurns(entry, scroller, isCurrent, jumpDeadline) {
+    for (let batch = 0; batch < 80 && isCurrent(); batch++) {
+      const before = mountedApiRange(scroller, false)?.min;
+      const height = scroller.scrollHeight;
+      // Let the virtualizer finish anchoring the previous batch before
+      // touching the top again. Keep requesting the top while it shifts.
+      const deadline = Math.min(jumpDeadline, Date.now() + 8000);
+      let advanced = false;
+      while (Date.now() < deadline && isCurrent()) {
+        const target = messageElement(entry.messageId);
+        if (target) return target;
+        const earliest = mountedApiRange(scroller, false)?.min;
+        if ((earliest != null && (before == null || earliest < before)) || scroller.scrollHeight > height + 32) {
+          advanced = true;
+          break;
+        }
+        scroller.scrollTop = 0;
+        await sleep(150);
+      }
+      const range = mountedApiRange(scroller);
+      if (!advanced || (range && range.min <= entry.apiIndex)) break;
+    }
+    return null;
   }
 
   // Bisect on scroll position until the wanted turn mounts. Each pass compares
@@ -720,16 +781,29 @@
     const position = entry.apiIndex != null ? entry.apiIndex : Math.max(0, currentIndex.indexOf(entry));
     let lo = 0;
     let hi = 1;
+    const jumpDeadline = Date.now() + 30000;
     let guess = Math.min(1, Math.max(0, position / Math.max(1, total - 1)));
 
     for (let attempt = 0; attempt < HUNT_ATTEMPTS; attempt++) {
-      if (!isCurrent()) return null;
+      if (!isCurrent() || Date.now() >= jumpDeadline) return null;
       scroller.scrollTop = (scroller.scrollHeight - scroller.clientHeight) * guess;
       const found = await waitFor(() => messageElement(entry.messageId), HUNT_MOUNT_TIMEOUT_MS);
       if (!isCurrent()) return null;
       if (found) return found;
 
-      const range = mountedApiRange();
+      const range = mountedApiRange(scroller);
+      if (entry.apiIndex != null && (guess < 0.005 || scroller.scrollTop <= 1) &&
+          (!range || entry.apiIndex < range.min)) {
+        const earlier = await loadEarlierTurns(entry, scroller, isCurrent, jumpDeadline);
+        if (earlier || !isCurrent()) return earlier;
+        // The scroll range changed as older pages arrived. Start again.
+        lo = 0;
+        hi = 1;
+        guess = position / Math.max(1, total - 1);
+        const updated = mountedApiRange(scroller);
+        if (updated && updated.min > entry.apiIndex && guess === 0) return null;
+        continue;
+      }
       if (!range || entry.apiIndex == null || (entry.apiIndex >= range.min && entry.apiIndex <= range.max)) {
         // Empty or mixed render windows provide no reliable direction. Probe
         // the edges first, then sample the remaining scroll range.
@@ -776,7 +850,10 @@
       await sleep(SETTLE_PAUSE_MS);
       if (entry.messageId) el = messageElement(entry.messageId) || el;
     }
-    return el?.isConnected && (messageElement(entry.messageId, false) || el.textContent.trim() || el.querySelector("img"))
+    if (!el?.isConnected || !isCurrent()) return null;
+    const rect = el.getBoundingClientRect();
+    const visible = rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+    return visible && (messageElement(entry.messageId, false) || el.textContent.trim() || el.querySelector("img"))
       ? el : null;
   }
 
@@ -925,7 +1002,8 @@
     let changed = false;
     // The API text is the whole prompt; the DOM version is whatever survived
     // rendering, so don't let a rescan downgrade it.
-    if (existing.apiIndex == null && existing.title !== title) {
+    if ((existing.apiIndex == null || (existing.apiTitleIsFallback && title !== "[Media]")) &&
+        existing.title !== title) {
       existing.title = title;
       existing.titleLower = title.toLowerCase();
       changed = true;
@@ -945,7 +1023,6 @@
   // DOM only supplies live elements to scroll to. Everything here
   // degrades to null/no-op if the fetch fails, leaving the DOM path in charge.
   let apiOrder = null; // messageId -> position on the active branch
-  let apiLoadedForPath = "";
   let apiRequestSequence = 0;
 
   function titleFromApiMessage(message) {
@@ -965,11 +1042,13 @@
       const id = `${EXT_NS}_${message.id}`;
       keep.add(id);
       const title = titleFromApiMessage(message);
+      const apiTitleIsFallback = title === "[Media]" || title === "[Empty]";
       const existing = indexById.get(id);
       if (existing) {
         existing.apiIndex = message.index;
         existing.messageId = message.id;
-        if (existing.title !== title) {
+        existing.apiTitleIsFallback = apiTitleIsFallback;
+        if (existing.title !== title && (!apiTitleIsFallback || /^\[(?:Media|Empty)\]$/.test(existing.title))) {
           existing.title = title;
           existing.titleLower = title.toLowerCase();
         }
@@ -984,6 +1063,7 @@
         turn: null,
         rank: null,
         apiIndex: message.index,
+        apiTitleIsFallback,
         seq: discoverySeq++,
         idx: 0,
         anchorHint: ""
@@ -1010,7 +1090,6 @@
     if (!result || epoch !== routeEpoch || sequence !== apiRequestSequence || pathname !== location.pathname) return;
 
     apiOrder = result.order;
-    apiLoadedForPath = location.pathname;
     mergeApiMessages(result.messages);
     rebuildOrderedIndex();
     renderList(currentIndex, getSidebarFilterValue());
@@ -1302,6 +1381,13 @@
     if (mo && observeTarget === nextTarget) return;
     stopObserver();
     observeTarget = nextTarget;
+    updateSidebarInset();
+    if (typeof ResizeObserver !== "undefined") {
+      sidebarLayoutObserver = new ResizeObserver(updateSidebarInset);
+      sidebarLayoutObserver.observe(nextTarget);
+      const main = nextTarget.closest("main, [role='main']");
+      if (main && main !== nextTarget) sidebarLayoutObserver.observe(main);
+    }
     mo = new MutationObserver((records) => {
       if (observerPaused) return;
       // The new thread rendering is frequently the first observable sign that
@@ -1318,16 +1404,27 @@
       if (hasRemoval) forceFullScan = true;
       scheduleScan();
     });
-    mo.observe(observeTarget, { childList: true, subtree: true });
+    mo.observe(observeTarget, { childList: true, characterData: true, subtree: true });
   }
 
   function stopObserver() {
+    sidebarLayoutObserver?.disconnect();
+    sidebarLayoutObserver = null;
     if (mo) {
       mo.disconnect();
       mo = null;
     }
     observeTarget = null;
     clearScheduledScan();
+  }
+
+  let sidebarLayoutObserver = null;
+  function updateSidebarInset() {
+    const root = CGXDom.conversationRoot();
+    const main = root.closest("main, [role='main']");
+    const left = Math.max(0, root.getBoundingClientRect().left,
+      main?.getBoundingClientRect().left || 0);
+    document.documentElement.style.setProperty("--cgx-chat-left", `${Math.ceil(left)}px`);
   }
 
   async function activateForChat(epoch) {
@@ -1362,7 +1459,13 @@
 
   async function handleRouteChange() {
     const path = location.pathname || "";
-    if (path === lastPath) return;
+    if (path === lastPath) {
+      if (isChatRoute(path) && observeTarget !== CGXDom.conversationRoot()) {
+        startObserver();
+        void scanAndRender({ force: true });
+      }
+      return;
+    }
     const epoch = ++routeEpoch;
     const wasChat = isChatRoute(lastPath);
     lastPath = path;
@@ -1404,7 +1507,7 @@
   function applyFastNavIntent(path) {
     if (!path || path === location.pathname) return;
     if (!isChatRoute(path)) {
-      deactivateForNonChat();
+      // Only remove the panel after the URL actually changes.
       return;
     }
 
@@ -1468,6 +1571,7 @@
   }
 
   async function init() {
+    window.addEventListener("resize", updateSidebarInset);
     prefsCache = await loadPrefs();
     installRouteListeners();
     await handleRouteChange();
@@ -1504,11 +1608,18 @@
     if (document.visibilityState !== "hidden") startRoutePoll();
 
     window.addEventListener("keydown", (e) => {
-      if (e.altKey && e.key.toLowerCase() === "n") {
+      if (e.defaultPrevented || e.isComposing || e.repeat) return;
+      const sb = document.getElementById(SIDEBAR_ID);
+      if (!sb || !isChatRoute()) return;
+      if (e.key === "Escape" && !isSidebarHidden(sb) && sb.contains(e.target)) {
+        if (e.target.closest("select")) return;
         e.preventDefault();
-        if (!isChatRoute()) return;
-        const sb = document.getElementById(SIDEBAR_ID);
-        if (!sb) return;
+        hideSidebar();
+        return;
+      }
+      const editing = e.target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !editing && e.key.toLowerCase() === "n") {
+        e.preventDefault();
         if (isSidebarHidden(sb)) showSidebar();
         else hideSidebar();
       }

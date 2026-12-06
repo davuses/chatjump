@@ -12,7 +12,7 @@ To list questions that ChatGPT has not rendered, ChatJump may request the curren
 
 ## Local storage
 
-Chrome's local extension storage saves the preference for whether the navigation panel starts hidden. This preference is not synchronized through Chrome Sync by ChatJump. Removing the extension removes its extension storage through Chrome's normal uninstall process.
+Chrome's local extension storage saves whether the navigation panel starts hidden and which corner it opens in. ChatJump keeps these preferences on this device. Chrome removes the stored preferences when you uninstall the extension.
 
 ## Sharing and tracking
 

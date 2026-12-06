@@ -10,6 +10,34 @@ async function until(predicate, label) {
 }
 
 (async () => {
+  {
+    const { window, doc } = boot({ modern: true, voice: true });
+    await until(() => doc.querySelectorAll('#cgx-list .cgx-item').length === 10, 'voice chat indexed');
+    doc.querySelector('#cgx-list .cgx-item:last-child').click();
+    const bubble = () => doc.querySelector('[data-chatgpt-search-message-ids="u-10"] .whitespace-pre-wrap');
+    await until(bubble, 'voice turn mounted before its transcript');
+    assert.equal(doc.querySelector('#cgx-list .cgx-item:last-child .q').textContent, '[Media]');
+    const pendingText = doc.createTextNode('');
+    bubble().append(pendingText);
+    await wait(350);
+    pendingText.data = questionText(10);
+    await until(() => doc.querySelector('#cgx-list .cgx-item:last-child .q')?.textContent === questionText(10),
+      'mounted transcript replaces the API placeholder');
+    const titles = [...doc.querySelectorAll('#cgx-list .q')].map(el => el.textContent);
+    assert.equal(titles[0], '手机语音转写测试');
+    assert.equal(titles[1], '[Media]', 'unmounted audio without available transcript keeps its placeholder');
+    assert.equal(titles[9], questionText(10), 'mounted transcript takes precedence over API placeholder');
+    window.close();
+  }
+  {
+    const { window, doc } = boot({ modern: true, paged: true });
+    await until(() => doc.querySelectorAll('#cgx-list .cgx-item').length === 10, 'API indexed all questions');
+    assert.equal(doc.querySelector('[data-chatgpt-search-message-ids="u-1"]'), null);
+    doc.querySelector('#cgx-list .cgx-item').click();
+    await until(() => doc.querySelector('[data-chatgpt-search-message-ids="u-1"].cgx-highlight'),
+      'one click reaches the first question across three delayed history pages');
+    window.close();
+  }
   for (const apiFails of [false, true]) {
     const { dom, doc, window, evaluate } = boot({ modern: true, apiFails });
     await until(() => doc.querySelector('#cgx-list .cgx-item'), 'sidebar loads');

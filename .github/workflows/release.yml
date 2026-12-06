@@ -50,7 +50,7 @@ jobs:
       - run: npm test
       - run: npx playwright install chromium
       - name: Build ZIP and extracted folder
-        run: npm run package
+        run: npm run package -- -VersionedFolder
       - name: Test the packaged extension in Chromium
         run: node tools/test-browser.js
         env:

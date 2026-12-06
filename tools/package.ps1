@@ -1,3 +1,5 @@
+param([switch]$VersionedFolder)
+
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $projectRoot 'manifest.json') | ConvertFrom-Json
@@ -17,7 +19,9 @@ try {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $sourcePath, $relativePath.Replace('\', '/')) | Out-Null
     }
 } finally { $archive.Dispose() }
-$extractedPath = Join-Path $distDir ('chatjump-' + $manifest.version)
+$folderName = 'chatjump-1.0.4' # Keep the path already registered in Chrome.
+if ($VersionedFolder) { $folderName = 'chatjump-' + $manifest.version }
+$extractedPath = Join-Path $distDir $folderName
 Expand-Archive -LiteralPath $archivePath -DestinationPath $extractedPath -Force
 Write-Output $archivePath
 Write-Output $extractedPath

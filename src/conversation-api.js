@@ -69,10 +69,17 @@ var CGXApi = (function () {
     const content = message?.content;
     if (!content) return "";
     const parts = Array.isArray(content.parts) ? content.parts : [];
-    // multimodal_text mixes plain strings with image/file pointer objects.
-    const text = parts.filter((p) => typeof p === "string").join("\n").trim();
+    const text = parts.map(part => {
+      if (typeof part === "string") return part;
+      const transcript = part?.transcript;
+      if (typeof transcript === "string" && transcript.trim()) return transcript;
+      if (typeof transcript?.text === "string" && transcript.text.trim()) return transcript.text;
+      if (typeof part?.text === "string") return part.text;
+      return "";
+    }).filter(part => part.trim()).join("\n").trim();
     if (text) return text;
-    if (typeof content.text === "string") return content.text.trim();
+    if (typeof content.text === "string" && content.text.trim()) return content.text.trim();
+    if (typeof content.transcript === "string") return content.transcript.trim();
     return "";
   }
 

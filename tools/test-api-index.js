@@ -96,7 +96,7 @@ function jsonResponse(window, body, status = 200) {
   };
 }
 
-function boot({ apiFails = false, attachmentsOn = null, modern = false } = {}) {
+function boot({ apiFails = false, attachmentsOn = null, modern = false, paged = false, voice = false } = {}) {
   const dom = new JSDOM(
     `<!doctype html><html class="dark"><body><main>
        <div id="scroller"><div id="turn-host"></div></div>
@@ -131,20 +131,22 @@ function boot({ apiFails = false, attachmentsOn = null, modern = false } = {}) {
   const totalTurns = PAIRS * 2;
   const state = { mountedFrom: -1, scrollWrites: 0 };
   let scrollTop = 0;
+  let firstLoaded = paged ? 12 : 0;
+  let loadingEarlier = false;
 
   const isMounted = (i) => i >= state.mountedFrom && i < state.mountedFrom + WINDOW;
   const heightOf = (i) => (isMounted(i) ? ROW_PX : PLACEHOLDER_PX);
 
   function offsetOf(index) {
     let y = 0;
-    for (let i = 0; i < index; i++) y += heightOf(i);
+    for (let i = firstLoaded; i < index; i++) y += heightOf(i);
     return y;
   }
   const contentHeight = () => offsetOf(totalTurns);
 
   function indexAtOffset(y) {
     let acc = 0;
-    for (let i = 0; i < totalTurns; i++) {
+    for (let i = firstLoaded; i < totalTurns; i++) {
       const h = heightOf(i);
       if (y < acc + h) return i;
       acc += h;
@@ -155,11 +157,12 @@ function boot({ apiFails = false, attachmentsOn = null, modern = false } = {}) {
   function mountWindow() {
     // One turn of overscan above, so mounting changes heights *above* the
     // target and not just below it.
-    const first = Math.max(0, Math.min(totalTurns - WINDOW, indexAtOffset(scrollTop) - 1));
+    const first = Math.max(firstLoaded, Math.min(totalTurns - WINDOW, indexAtOffset(scrollTop) - 1));
     if (first === state.mountedFrom) return;
     state.mountedFrom = first;
     let html = "";
     for (let i = first; i < first + WINDOW; i++) html += turnHtml(i);
+    if (voice) html = html.replace(questionText(10), "");
     if (modern) {
       const temp = doc.createElement("div");
       temp.innerHTML = html;
@@ -190,6 +193,15 @@ function boot({ apiFails = false, attachmentsOn = null, modern = false } = {}) {
       scrollTop = Math.max(0, Math.min(Math.max(0, contentHeight() - VIEWPORT_PX), Number(value) || 0));
       state.scrollWrites++;
       mountWindow();
+      if (scrollTop === 0 && firstLoaded > 0 && !loadingEarlier) {
+        loadingEarlier = true;
+        window.setTimeout(() => {
+          firstLoaded -= 4;
+          scrollTop = 4 * PLACEHOLDER_PX;
+          loadingEarlier = false;
+          mountWindow();
+        }, 600);
+      }
     }
   });
   scroller.scrollTop = Number.MAX_SAFE_INTEGER; // start pinned to the bottom
@@ -222,7 +234,16 @@ function boot({ apiFails = false, attachmentsOn = null, modern = false } = {}) {
     calls.push(href);
     if (apiFails) return jsonResponse(window, { detail: "nope" }, 500);
     if (href.includes("/api/auth/session")) return jsonResponse(window, { accessToken: "test-token" });
-    if (href.includes("/backend-api/conversation/")) return jsonResponse(window, conversationPayload({ attachmentsOn }));
+    if (href.includes("/backend-api/conversation/")) {
+      const payload = conversationPayload({ attachmentsOn });
+      if (voice) {
+        payload.mapping["u-1"].message.content.parts = [{ content_type: "audio_transcription", text: "手机语音转写测试" }];
+        for (const id of ["u-2", "u-10"]) {
+          payload.mapping[id].message.content.parts = [{ content_type: "audio_asset_pointer" }];
+        }
+      }
+      return jsonResponse(window, payload);
+    }
     return jsonResponse(window, {}, 404);
   };
 

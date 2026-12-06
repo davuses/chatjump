@@ -66,7 +66,7 @@ const html = `<!doctype html><html class="dark"><meta charset="utf-8"><title>Cha
       original.replaceWith(replacement);
     });
     const added = page.locator('#cgx-list .cgx-item').filter({hasText:'New question on the same page'});
-    assert.equal(await added.count(), 0);
+    await added.waitFor();
     await page.getByRole('button', {name:'Refresh', exact:true}).click();
     await added.waitFor();
     await added.locator('.cgx-thumbnail img').waitFor();
@@ -74,6 +74,58 @@ const html = `<!doctype html><html class="dark"><meta charset="utf-8"><title>Cha
     const regular = await page.locator('#cgx-list .cgx-item').first().boundingBox();
     assert.ok((await added.boundingBox()).height <= regular.height + 8);
     assert.equal(page.url(), 'https://chatgpt.com/c/chatjump-demo');
+    await page.evaluate(() => {
+      const link = document.createElement('a');
+      link.href = '/';
+      link.textContent = 'Cancelled navigation fixture';
+      link.addEventListener('click', event => event.preventDefault());
+      document.querySelector('header').append(link);
+    });
+    await page.getByRole('link', {name:'Cancelled navigation fixture'}).click();
+    assert.equal(await added.count(), 1);
+    await page.getByRole('link', {name:'Cancelled navigation fixture'}).evaluate(el => el.remove());
+    const position = page.getByLabel('ChatJump position');
+    assert.equal(await position.inputValue(), 'right');
+    await position.selectOption('left');
+    assert.equal((await page.locator('#cgx-sidebar').boundingBox()).x, 24);
+    // ChatGPT expands its own sidebar by shifting and resizing the transcript.
+    await page.evaluate(() => { document.querySelector('main').style.marginLeft = '280px'; });
+    await page.waitForFunction(() => document.querySelector('#cgx-sidebar').getBoundingClientRect().left === 304);
+    await page.locator('#cgx-hide').click();
+    assert.equal((await page.locator('#cgx-show-pill').boundingBox()).x, 304);
+    assert.equal(await page.locator('#cgx-sidebar').evaluate(el => el.inert), true);
+    assert.equal(await page.locator('#cgx-show-pill').evaluate(el => el === document.activeElement), true);
+    await page.evaluate(() => { document.querySelector('main').style.marginLeft = '48px'; });
+    await page.waitForFunction(() => document.querySelector('#cgx-show-pill').getBoundingClientRect().left === 72);
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#cgx-search').evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Alt+n');
+    assert.equal(await page.locator('#cgx-show-pill').count(), 0);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#cgx-show-pill').evaluate(el => el === document.activeElement), true);
+    await page.reload();
+    await position.waitFor();
+    assert.equal(await position.inputValue(), 'left');
+    await position.selectOption('right');
+    await page.waitForFunction(() => Math.abs(
+      document.querySelector('#cgx-sidebar').getBoundingClientRect().right - (innerWidth - 24)) < 1);
+    const auditDir = process.env.CHATJUMP_AUDIT_SCREENSHOTS;
+    if (auditDir) {
+      fs.mkdirSync(auditDir, {recursive:true});
+      for (const [width, height] of [[1280,800], [1440,900], [1920,1080], [390,844]]) {
+        await page.setViewportSize({width, height});
+        for (const theme of ['light', 'dark']) {
+          await page.evaluate(theme => { document.documentElement.className = theme; }, theme);
+          for (const side of ['right', 'left']) {
+            await position.selectOption(side);
+            await page.screenshot({path:path.join(auditDir, `${width}-${theme}-${side}.png`), animations:'disabled'});
+            await page.locator('#cgx-hide').click();
+            await page.screenshot({path:path.join(auditDir, `${width}-${theme}-${side}-collapsed.png`), animations:'disabled'});
+            await page.getByRole('button', {name:'Show sidebar (Alt+N)'}).click();
+          }
+        }
+      }
+    }
     assert.deepEqual(errors, []);
     console.log('Chromium passed: navigation, search, hide/show, same-page Refresh, no folding, no page errors.');
   } finally { await context.close(); }

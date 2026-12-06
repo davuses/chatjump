@@ -631,7 +631,7 @@
   // The sidebar lists every prompt, but ChatGPT only mounts a window of them,
   // so the one being clicked often has no element yet. Look for it, then fall
   // back to scrolling the thread until ChatGPT renders it.
-  const HUNT_ATTEMPTS = 10;
+  const HUNT_ATTEMPTS = 18;
   const HUNT_MOUNT_TIMEOUT_MS = 300;
   const SETTLE_PASSES = 6;
   const SETTLE_PAUSE_MS = 90;
@@ -668,7 +668,7 @@
     return document.scrollingElement || document.documentElement;
   }
 
-  function messageElement(messageId) {
+  function messageElement(messageId, includePlaceholder = true) {
     if (!messageId) return null;
     const safe = safeAttrSelector(messageId);
     // Queried separately, not as one comma selector: the container wraps the
@@ -680,9 +680,9 @@
       document.querySelector(`[data-message-id="${safe}"]`) ||
       // Placeholder that survives when the message itself is unmounted; still
       // worth scrolling to.
-      document.querySelector(`[data-turn-id-container="${safe}"]`) ||
+      (includePlaceholder && (document.querySelector(`[data-turn-id-container="${safe}"]`) ||
       document.querySelector(`[data-turn-key="${safe}"]`) ||
-      document.querySelector(`[data-turn-id="${safe}"]`)
+      document.querySelector(`[data-turn-id="${safe}"]`))) || null
     );
   }
 
@@ -691,8 +691,16 @@
     if (!apiOrder) return null;
     let min = Infinity;
     let max = -Infinity;
-    for (const el of CGXDom.conversationRoot().querySelectorAll("[data-chatgpt-search-message-ids], [data-message-id]")) {
-      const pos = apiOrder.get(CGXDom.stableKey(el));
+    const scroller = findScroller();
+    const viewport = scroller === document.scrollingElement
+      ? { top: 0, bottom: window.innerHeight }
+      : scroller.getBoundingClientRect();
+    for (const el of CGXDom.conversationRoot().querySelectorAll("[data-chatgpt-search-message-ids], [data-message-id], [data-turn-key]")) {
+      const rect = el.getBoundingClientRect();
+      const top = viewport.bottom > viewport.top ? viewport.top : 0;
+      const bottom = viewport.bottom > viewport.top ? viewport.bottom : scroller.clientHeight;
+      if (rect.bottom <= top || rect.top >= bottom) continue;
+      const pos = apiOrder.get(CGXDom.stableKey(el) || el.getAttribute("data-turn-key"));
       if (pos == null) continue;
       if (pos < min) min = pos;
       if (pos > max) max = pos;
@@ -722,10 +730,14 @@
       if (found) return found;
 
       const range = mountedApiRange();
-      if (!range || entry.apiIndex == null) break;
-      if (entry.apiIndex < range.min) hi = guess;
-      else if (entry.apiIndex > range.max) lo = guess;
-      else break; // in range but absent — scrolling more won't help
+      if (!range || entry.apiIndex == null || (entry.apiIndex >= range.min && entry.apiIndex <= range.max)) {
+        // Empty or mixed render windows provide no reliable direction. Probe
+        // the edges first, then sample the remaining scroll range.
+        guess = attempt === 0 ? 0 : attempt === 1 ? 1 : (attempt - 1) / (HUNT_ATTEMPTS - 2);
+        continue;
+      }
+      if (entry.apiIndex < range.min) hi = Math.min(hi, guess);
+      else lo = Math.max(lo, guess);
       guess = (lo + hi) / 2;
     }
     return messageElement(entry.messageId);
@@ -752,9 +764,11 @@
       }
 
       const rect = el.getBoundingClientRect();
+      const mounted = messageElement(entry.messageId, false);
+      const placeholder = !mounted && !el.textContent.trim() && !el.querySelector("img");
       const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
       const restingNearTop = rect.top >= 0 && rect.top <= Math.max(120, viewportHeight * 0.5);
-      if (restingNearTop) return el;
+      if (restingNearTop && !placeholder && rect.height > 0) return el;
 
       // Explicit instant scrolling overrides site-wide smooth scrolling and
       // cannot be interrupted by the relayout it triggers.
@@ -762,7 +776,8 @@
       await sleep(SETTLE_PAUSE_MS);
       if (entry.messageId) el = messageElement(entry.messageId) || el;
     }
-    return el;
+    return el?.isConnected && (messageElement(entry.messageId, false) || el.textContent.trim() || el.querySelector("img"))
+      ? el : null;
   }
 
   function flashElement(el) {
@@ -1131,12 +1146,40 @@
     q.textContent = it.title || "";
     card.append(meta, q);
     card.setAttribute("data-cgx-id", it.id);
+    updateItemCard(card, it);
     return card;
   }
 
   function updateItemCard(card, it) {
     const qEl = card.querySelector(".q");
-    if (qEl && qEl.textContent !== (it.title || "")) qEl.textContent = it.title || "";
+    const imageName = /\[([^\]\n]+\.(?:png|jpe?g|webp|gif|avif|heic|bmp|tiff?))\]/gi;
+    const source = [...(it.el?.querySelectorAll("img") || [])]
+      .find(img => (img.naturalWidth >= 40 && img.naturalHeight >= 40) ||
+        img.closest(CGXDom.ATTACHMENT_SELECTOR) || /^(blob:|data:image\/)|\/backend-api\/files\//i.test(img.currentSrc || img.src));
+    const candidate = source?.currentSrc || source?.src;
+    const url = /^(https:\/\/|blob:|data:image\/)/i.test(candidate || "") ? candidate : it.thumbnail;
+    if (url) it.thumbnail = url;
+    const hasImage = Boolean(url || it.title?.match(imageName));
+    const label = (it.title || "").replace(imageName, "").trim() || (hasImage ? "Image attachment" : "");
+    if (qEl && qEl.textContent !== label) qEl.textContent = label;
+    let preview = card.querySelector(".cgx-thumbnail");
+    if (hasImage && !preview) {
+      preview = document.createElement("span");
+      preview.className = "cgx-thumbnail";
+      preview.setAttribute("aria-hidden", "true");
+      preview.textContent = "▧";
+      card.prepend(preview);
+    }
+    if (!hasImage) preview?.remove();
+    if (preview && url && preview.dataset.src !== url) {
+      preview.dataset.src = url;
+      preview.querySelector("img")?.remove();
+      const img = document.createElement("img");
+      img.alt = "";
+      img.addEventListener("error", () => img.remove(), { once: true });
+      preview.append(img);
+      img.src = url;
+    }
     const idxEl = card.querySelector(".meta span");
     const idxText = `#${it.idx}`;
     if (idxEl && idxEl.textContent !== idxText) idxEl.textContent = idxText;

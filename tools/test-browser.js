@@ -62,13 +62,17 @@ const html = `<!doctype html><html class="dark"><meta charset="utf-8"><title>Cha
       const original = document.querySelector('.thread-scroll-container');
       const replacement = original.cloneNode(true);
       replacement.querySelector('.thread-content').insertAdjacentHTML('beforeend',
-        '<div data-chatgpt-search-unit-key="fallback-turn-4:0:user" data-chatgpt-search-message-ids="u-4"><div data-user-message-bubble="true">New question on the same page</div></div>');
+        '<div data-chatgpt-search-unit-key="fallback-turn-4:0:user" data-chatgpt-search-message-ids="u-4"><div data-user-message-bubble="true"><span data-testid="attachment">Screenshot_a_very_long_filename.jpg<img alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></span>New question on the same page</div></div>');
       original.replaceWith(replacement);
     });
     const added = page.locator('#cgx-list .cgx-item').filter({hasText:'New question on the same page'});
     assert.equal(await added.count(), 0);
     await page.getByRole('button', {name:'Refresh', exact:true}).click();
     await added.waitFor();
+    await added.locator('.cgx-thumbnail img').waitFor();
+    assert.ok(!(await added.textContent()).includes('Screenshot_'));
+    const regular = await page.locator('#cgx-list .cgx-item').first().boundingBox();
+    assert.ok((await added.boundingBox()).height <= regular.height + 8);
     assert.equal(page.url(), 'https://chatgpt.com/c/chatjump-demo');
     assert.deepEqual(errors, []);
     console.log('Chromium passed: navigation, search, hide/show, same-page Refresh, no folding, no page errors.');
